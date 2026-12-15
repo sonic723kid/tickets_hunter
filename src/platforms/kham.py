@@ -3808,9 +3808,10 @@ async def nodriver_kham_main(tab, url, config_dict, ocr):
                 if 'udnfunlife' in domain_name:
                     udn_account = config_dict["accounts"]["udn_account"]
                     udn_password = config_dict["accounts"]["udn_password"].strip()
-                    if len(udn_account) > 4:
+                    if len(udn_account) > 4 and not util.login_attempt_blocked("UDN", udn_account, min_interval=2.0):
                         debug.log(f"[UDN LOGIN] Attempting login with account: {udn_account[:3]}***")
-                        await nodriver_kham_login(tab, udn_account, udn_password, ocr, config_dict=config_dict)
+                        if await nodriver_kham_login(tab, udn_account, udn_password, ocr, config_dict=config_dict):
+                            util.login_attempt_record("UDN", udn_account, max_attempts=6)
 
                 # Each account is filled only on its own site: the RWD team sites
                 # are normalized onto this same login URL, and must never receive
@@ -3818,15 +3819,28 @@ async def nodriver_kham_main(tab, url, config_dict, ocr):
                 # Kham login
                 kham_account = config_dict["accounts"]["kham_account"]
                 kham_password = config_dict["accounts"]["kham_password"].strip()
-                if len(kham_account) > 4 and domain_name.endswith('kham.com.tw'):
-                    await nodriver_kham_login(tab, kham_account, kham_password, ocr, config_dict=config_dict)
+                if len(kham_account) > 4 and domain_name.endswith('kham.com.tw') \
+                        and not util.login_attempt_blocked("KHAM", kham_account, min_interval=2.0):
+                    if await nodriver_kham_login(tab, kham_account, kham_password, ocr, config_dict=config_dict):
+                        util.login_attempt_record("KHAM", kham_account, max_attempts=6)
 
                 # Ticket.com.tw login
                 ticket_account = config_dict["accounts"]["ticket_account"]
                 ticket_password = config_dict["accounts"]["ticket_password"].strip()
-                if len(ticket_account) > 4 and domain_name.endswith('ticket.com.tw'):
+                if len(ticket_account) > 4 and domain_name.endswith('ticket.com.tw') \
+                        and not util.login_attempt_blocked("TICKET", ticket_account, min_interval=3.0):
                     # Use dedicated ticket login function (different selectors)
-                    await nodriver_ticket_login(tab, ticket_account, ticket_password, config_dict)
+                    # No captcha on this form, so a wrong password would be re-sent
+                    # on every loop pass without the attempt guard.
+                    if await nodriver_ticket_login(tab, ticket_account, ticket_password, config_dict):
+                        util.login_attempt_record("TICKET", ticket_account, max_attempts=3)
+        else:
+            # Off the login page: the previous logins worked (or the user fixed
+            # things by hand), so the attempt counts start over.
+            for _site, _key in (("UDN", "udn_account"), ("KHAM", "kham_account"), ("TICKET", "ticket_account")):
+                _acc = config_dict["accounts"].get(_key, "")
+                if _acc:
+                    util.login_attempt_reset(_site, _acc)
 
     # Check if reached checkout page (ticket purchase successful)
     if '/utk02/utk0206_.aspx' in url.lower():

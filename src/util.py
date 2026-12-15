@@ -8,6 +8,8 @@ import socket
 import subprocess
 import sys
 import threading
+import time
+import hashlib
 from datetime import datetime
 from typing import Optional
 
@@ -2688,3 +2690,70 @@ def ibon_build_skip_url(area_dict):
         path = f"UTK0201_001.aspx?PERFORMANCE_ID={perf_id}&GROUP_ID={group_id}&PERFORMANCE_PRICE_AREA_ID={area_id}"
 
     return IBON_ORDER_BASE_URL + path
+
+
+# ---------------------------------------------------------------------------
+# Login attempt guard (shared by every platform's auto-login)
+#
+# The main loop calls each platform's login function every ~0.1 s. If a login
+# is submitted but never succeeds (wrong password, wrong country, a captcha
+# the OCR keeps missing, a site that changed its form), the page reloads to an
+# empty login form and the bot fills and submits it again -- forever. That
+# looks like the page "refreshing endlessly" and risks locking the account.
+#
+# A platform calls login_attempt_blocked() before touching the form, and
+# login_attempt_record() right after it presses the submit button. After
+# max_attempts submits inside "window" seconds the guard blocks further
+# automatic logins for "cooldown" seconds and tells the user once. The guard
+# key includes a hash of the account, so editing the account in settings
+# starts a fresh count. Nothing here stores or prints the account itself.
+# ---------------------------------------------------------------------------
+_login_guard_state = {}
+
+
+def _login_guard_entry(site, account=""):
+    digest = hashlib.sha1(str(account or "").encode("utf-8")).hexdigest()[:10]
+    key = "%s:%s" % (site, digest)
+    entry = _login_guard_state.get(key)
+    if entry is None:
+        entry = {"times": [], "blocked_until": 0.0, "last": 0.0}
+        _login_guard_state[key] = entry
+    return entry
+
+
+def login_attempt_blocked(site, account="", min_interval=0.0):
+    """True when the caller must NOT touch the login form right now."""
+    entry = _login_guard_entry(site, account)
+    now = time.time()
+    if now < entry["blocked_until"]:
+        return True
+    if entry["blocked_until"]:
+        # cooldown finished: start counting from zero again
+        entry["blocked_until"] = 0.0
+        entry["times"] = []
+    if min_interval > 0 and now - entry["last"] < min_interval:
+        return True
+    return False
+
+
+def login_attempt_record(site, account="", max_attempts=5, window=180.0, cooldown=300.0):
+    """Call right after a login form was submitted. Returns True when the limit was just reached."""
+    entry = _login_guard_entry(site, account)
+    now = time.time()
+    entry["last"] = now
+    entry["times"] = [t for t in entry["times"] if now - t < window]
+    entry["times"].append(now)
+    if len(entry["times"]) >= max_attempts:
+        entry["blocked_until"] = now + cooldown
+        print("[%s] 自動登入已連續送出 %d 次仍未成功，暫停自動登入 %d 秒以免帳號被鎖。"
+              "請檢查設定中的帳號密碼，或直接在瀏覽器手動登入。" % (site, len(entry["times"]), int(cooldown)))
+        return True
+    return False
+
+
+def login_attempt_reset(site, account=""):
+    """Call once the site shows the user as signed in."""
+    entry = _login_guard_entry(site, account)
+    entry["times"] = []
+    entry["blocked_until"] = 0.0
+    entry["last"] = 0.0

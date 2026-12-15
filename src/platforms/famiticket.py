@@ -165,6 +165,11 @@ async def nodriver_fami_login(tab, config_dict):
         debug.log("[FAMI LOGIN] Password is empty")
         return False
 
+    # The sign-in page is revisited on every loop pass; after a refused login it
+    # reloads empty and would be filled and submitted again at once.
+    if util.login_attempt_blocked("FAMITICKET", fami_account, min_interval=3.0):
+        return False
+
     debug.log(f"[FAMI LOGIN] Attempting login with account: {fami_account[:3]}***")
 
     is_login_success = False
@@ -206,6 +211,7 @@ async def nodriver_fami_login(tab, config_dict):
         login_btn = await tab.query_selector('button#btnLogin')
         if login_btn:
             await login_btn.click()
+            util.login_attempt_record("FAMITICKET", fami_account, max_attempts=4)
             debug.log("[FAMI LOGIN] Login button clicked, waiting for URL change...")
 
             for _ in range(20):
@@ -1147,6 +1153,12 @@ async def nodriver_famiticket_main(tab, url, config_dict):
         if '/Sales/Home/Index/' not in url:
             _state["played_sound_order"] = False
             _state["last_page_type"] = ""
+
+        if '/Home/User/SignIn' not in url:
+            # Past the sign-in page: earlier login attempts worked, count afresh.
+            _fami_acc = config_dict["accounts"].get("fami_account", "").strip()
+            if _fami_acc:
+                util.login_attempt_reset("FAMITICKET", _fami_acc)
 
         if '/Home/User/SignIn' in url and '/SignInCheck' not in url:
             fami_account = config_dict["accounts"].get("fami_account", "")

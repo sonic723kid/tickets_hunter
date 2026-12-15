@@ -347,58 +347,205 @@ async def nodriver_ticketplus_detect_layout_style(tab, config_dict=None):
         return {'style': 0, 'found': False, 'button_enabled': False, 'error': str(exc)}
 
 
+# --- Login (account is a mobile phone number: ticketplus has no e-mail login) ---
+#
+# The login dialog is a vue-phone-number-input (country selector + national
+# number) plus a password field, and the site posts {countryCode, mobile,
+# password}. Checked against the live bundle (app.e91a2f9f.js, 2026-12-15):
+#   - country selector: input.country-selector__input (readonly, value "+886")
+#   - phone input:      input.input-tel__input  (placeholder = site label + " *")
+#   - the default country comes from the BROWSER LOCALE, not from the account
+# The placeholder text follows the site language (tw / en / jp / kr), so the
+# class names are the primary selectors and the labels are only a fallback.
+CONST_TICKETPLUS_PHONE_PLACEHOLDERS = ["\u624b\u6a5f\u865f\u78bc", "Mobile phone number", "\u643a\u5e2f\u756a\u53f7", "\ud734\ub300\uc804\ud654 \ubc88\ud638"]
+CONST_TICKETPLUS_COUNTRY_PLACEHOLDERS = ["\u5340\u78bc", "Area Code", "\u30a8\u30ea\u30a2\u756a\u53f7", "\uad6c\uc5ed \ubc88\ud638"]
+CONST_TICKETPLUS_TW_CALLING_CODE = "+886"
+
+# The main loop calls the auto-fill about every 0.1 s. Space the attempts out and
+# stop after a few, otherwise a form that cannot be filled makes the bot click the
+# login icon again and again (the dialog opens, closes, opens ... like a refresh).
+CONST_TICKETPLUS_SIGNIN_MIN_INTERVAL = 1.5
+CONST_TICKETPLUS_SIGNIN_MAX_FILL_TRIES = 8
+CONST_TICKETPLUS_MAX_HOMEPAGE_REDIRECTS = 3
+
+CONST_TICKETPLUS_SET_COUNTRY_TW_JS = '''
+    (function() {
+        const input = document.querySelector('input.input-tel__input');
+        if (!input) return 'no_input';
+        let el = input;
+        while (el) {
+            const vm = el.__vue__;
+            if (vm && typeof vm.setLocale === 'function') {
+                vm.setLocale('TW');
+                return 'ok';
+            }
+            el = el.parentElement;
+        }
+        return 'no_component';
+    })()
+'''
+
+# Clicks the dialog's submit button only when the site itself enabled it (the site
+# disables it until the phone number and password pass its own validation).
+CONST_TICKETPLUS_CLICK_LOGIN_SUBMIT_JS = '''
+    (function() {
+        const form = document.querySelector('input.input-tel__input');
+        let scope = form ? form.closest('form') : null;
+        if (!scope) return 'no_form';
+        const btn = scope.querySelector('button[type="submit"]');
+        if (!btn) return 'no_button';
+        if (btn.disabled || btn.classList.contains('disabledBtn')) return 'disabled';
+        btn.click();
+        return 'clicked';
+    })()
+'''
+
+CONST_TICKETPLUS_LOGIN_ERROR_JS = '''
+    (function() {
+        const form = document.querySelector('input.input-tel__input');
+        const scope = form ? form.closest('form') : null;
+        if (!scope) return '';
+        const box = scope.querySelector('div.mb-2.red--text');
+        return box ? (box.textContent || '').trim() : '';
+    })()
+'''
+
+
+def _ticketplus_normalize_account(raw):
+    """Digits-only phone number the login form accepts.
+
+    Spaces, hyphens, dots and brackets are dropped. A Taiwan number written with
+    the country code (+886912345678, 886912345678, 00886912345678) becomes the
+    national form 0912345678: the country is chosen in its own selector, and a
+    country code typed into the number field would be sent to the server as part
+    of the mobile number.
+    """
+    account = re.sub(r"[\s\-\u2010-\u2015().\u00a0]", "", str(raw or ""))
+    for prefix in ("+886", "00886", "886"):
+        if account.startswith(prefix):
+            rest = account[len(prefix):]
+            if rest.isdigit() and len(rest) in (9, 10):
+                return rest if rest.startswith("0") else "0" + rest
+    return account
+
+
+def _ticketplus_is_taiwan_mobile(account):
+    return bool(re.fullmatch(r"0?9\d{8}", account or ""))
+
+
+async def _ticketplus_query_first(tab, selectors):
+    for selector in selectors:
+        try:
+            element = await tab.query_selector(selector)
+        except Exception:
+            element = None
+        if element:
+            return element
+    return None
+
+
+async def _ticketplus_find_phone_input(tab):
+    selectors = ['input.input-tel__input']
+    for text in CONST_TICKETPLUS_PHONE_PLACEHOLDERS:
+        selectors.append('input[placeholder="%s *"]' % text)
+        selectors.append('input[placeholder="%s"]' % text)
+    selectors.append('input[type="tel"]')
+    return await _ticketplus_query_first(tab, selectors)
+
+
+async def _ticketplus_read_country_code(tab):
+    selectors = ['input.country-selector__input']
+    for text in CONST_TICKETPLUS_COUNTRY_PLACEHOLDERS:
+        selectors.append('input[placeholder="%s"]' % text)
+    element = await _ticketplus_query_first(tab, selectors)
+    if not element:
+        return ""
+    try:
+        value = await element.apply('function (element) { return element.value; } ')
+        return (value or "").strip()
+    except Exception:
+        return ""
+
+
 async def nodriver_ticketplus_account_sign_in(tab, config_dict):
     debug = util.create_debug_logger(config_dict)
     debug.log("[TICKETPLUS SIGNIN] nodriver_ticketplus_account_sign_in")
     is_filled_form = False
     is_submited = False
 
-    ticketplus_account = config_dict["accounts"]["ticketplus_account"]
+    ticketplus_account = _ticketplus_normalize_account(config_dict["accounts"]["ticketplus_account"])
     ticketplus_password = config_dict["accounts"]["ticketplus_password"].strip()
 
-    # manually keyin verify code.
-    country_code = ""
-    try:
-        my_css_selector = 'input[placeholder="\u5340\u78bc"]'
-        el_country = await tab.query_selector(my_css_selector)
-        if el_country:
-            country_code = await el_country.apply('function (element) { return element.value; } ')
-            debug.log(f"[TICKETPLUS SIGNIN] country_code: {country_code}")
-    except Exception as exc:
-        debug.log(f"[TICKETPLUS SIGNIN] country code error: {exc}")
+    if "@" in ticketplus_account:
+        # The login form only takes a mobile number; an e-mail address can never work.
+        if not _state.get("signin_email_warned"):
+            _state["signin_email_warned"] = True
+            print("[TICKETPLUS] 遠大售票只能用「手機號碼」登入，設定中的帳號看起來是 Email，無法自動登入。")
+        return is_filled_form, is_submited
+
+    el_account = await _ticketplus_find_phone_input(tab)
+    if not el_account:
+        debug.log("[TICKETPLUS SIGNIN] login form not open yet")
+        return is_filled_form, is_submited
+
+    country_code = await _ticketplus_read_country_code(tab)
+    debug.log(f"[TICKETPLUS SIGNIN] country_code: {country_code}")
+
+    # The default country follows the browser locale. A Taiwan mobile number with
+    # any other country selected is rejected by the site's own validation, so pick
+    # Taiwan first (the number field is empty at this point).
+    if country_code != CONST_TICKETPLUS_TW_CALLING_CODE and _ticketplus_is_taiwan_mobile(ticketplus_account):
+        try:
+            result = await tab.evaluate(CONST_TICKETPLUS_SET_COUNTRY_TW_JS)
+            debug.log(f"[TICKETPLUS SIGNIN] set country to TW: {result}")
+            await asyncio.sleep(0.3)
+            country_code = await _ticketplus_read_country_code(tab)
+        except Exception as exc:
+            debug.log(f"[TICKETPLUS SIGNIN] set country error: {exc}")
 
     is_account_assigned = False
     try:
-        my_css_selector = 'input[placeholder="\u624b\u6a5f\u865f\u78bc *"]'
-        el_account = await tab.query_selector(my_css_selector)
-        if el_account:
-            await el_account.click()
-            await el_account.apply('function (element) {element.value = ""; } ')
-            await el_account.send_keys(ticketplus_account);
-            is_account_assigned = True
+        await el_account.click()
+        await el_account.apply('function (element) {element.value = ""; } ')
+        await el_account.send_keys(ticketplus_account)
+        is_account_assigned = True
     except Exception as exc:
         debug.log(f"[TICKETPLUS SIGNIN] account input error: {exc}")
 
     if is_account_assigned:
         try:
-            my_css_selector = 'input[type="password"]'
-            el_password = await tab.query_selector(my_css_selector)
+            el_password = await tab.query_selector('input[type="password"]')
             if el_password:
                 debug.log("[TICKETPLUS SIGNIN] Entering password...")
                 await el_password.click()
                 await el_password.apply('function (element) {element.value = ""; } ')
-                await el_password.send_keys(ticketplus_password);
+                await el_password.send_keys(ticketplus_password)
                 await asyncio.sleep(random.uniform(0.1, 0.3))
                 is_filled_form = True
 
-                if country_code=="+886":
+                if country_code == CONST_TICKETPLUS_TW_CALLING_CODE:
                     # only this case to auto sumbmit.
-                    debug.log("[TICKETPLUS SIGNIN] press enter")
-                    await tab.send(cdp.input_.dispatch_key_event("keyDown", code="Enter", key="Enter", text="\r", windows_virtual_key_code=13))
-                    await tab.send(cdp.input_.dispatch_key_event("keyUp", code="Enter", key="Enter", text="\r", windows_virtual_key_code=13))
+                    # The site keeps its submit button disabled until the number and
+                    # password validate, and Enter does nothing on a disabled button,
+                    # so click the button once it is enabled and use Enter as backup.
+                    submit_result = 'disabled'
+                    for _ in range(6):
+                        submit_result = await tab.evaluate(CONST_TICKETPLUS_CLICK_LOGIN_SUBMIT_JS)
+                        if submit_result == 'clicked':
+                            break
+                        await asyncio.sleep(0.25)
+                    debug.log(f"[TICKETPLUS SIGNIN] submit button: {submit_result}")
+                    if submit_result != 'clicked':
+                        debug.log("[TICKETPLUS SIGNIN] press enter")
+                        await tab.send(cdp.input_.dispatch_key_event("keyDown", code="Enter", key="Enter", text="\r", windows_virtual_key_code=13))
+                        await tab.send(cdp.input_.dispatch_key_event("keyUp", code="Enter", key="Enter", text="\r", windows_virtual_key_code=13))
                     await asyncio.sleep(random.uniform(0.8, 1.2))
                     # PS: ticketplus country field may not located at your target country.
                     is_submited = True
+                else:
+                    if not _state.get("signin_country_warned"):
+                        _state["signin_country_warned"] = True
+                        print(f"[TICKETPLUS] 登入視窗的區碼是「{country_code or '未選'}」，不是 +886，已填好帳密但未自動送出，請確認區碼後手動按登入。")
         except Exception as exc:
             debug.log(f"[TICKETPLUS SIGNIN] password input error: {exc}")
             pass
@@ -412,7 +559,10 @@ async def nodriver_ticketplus_is_signin(tab):
         cookies  = await tab.browser.cookies.get_all()
         for cookie in cookies:
             if cookie.name=='user':
-                if '%22account%22:%22' in cookie.value:
+                # The site writes this cookie only after a successful login. "account"
+                # holds the masked mobile number; the token is accepted too in case
+                # the account text is ever empty.
+                if '%22account%22:%22' in cookie.value or '%22access_token%22:%22' in cookie.value:
                     is_user_signin = True
         cookies = None
     except Exception as exc:
@@ -425,44 +575,87 @@ async def nodriver_ticketplus_account_auto_fill(tab, config_dict):
     # auto fill account info.
     debug = util.create_debug_logger(config_dict)
     is_user_signin = False
-    if len(config_dict["accounts"]["ticketplus_account"]) > 0:
+    ticketplus_account = _ticketplus_normalize_account(config_dict["accounts"]["ticketplus_account"])
+    if len(ticketplus_account) > 0:
         is_user_signin = await nodriver_ticketplus_is_signin(tab)
-        if not is_user_signin:
-            await asyncio.sleep(0.1)
-            if not _state.get("signin_form_filled", False):
-                is_sign_in_btn_pressed = False
+        if is_user_signin:
+            # Signed in: forget earlier attempts so a later logout can sign in again.
+            _state["signin_form_filled"] = False
+            _state["signin_fill_tries"] = 0
+            _state["signin_gave_up"] = False
+            return is_user_signin
+
+        if _state.get("signin_form_filled", False) or _state.get("signin_gave_up", False):
+            return is_user_signin
+
+        # Throttle: the main loop calls this every ~0.1 s.
+        now = time.monotonic()
+        if now - _state.get("signin_last_try", 0) < CONST_TICKETPLUS_SIGNIN_MIN_INTERVAL:
+            return is_user_signin
+        _state["signin_last_try"] = now
+
+        # Open the login dialog only when it is not already open; clicking the
+        # login icon while the dialog is open would close it again.
+        is_form_open = (await _ticketplus_find_phone_input(tab)) is not None
+        if not is_form_open:
+            is_sign_in_btn_pressed = False
+            try:
+                # full screen mode.
+                my_css_selector = 'button.v-btn > span.v-btn__content > i.mdi-account'
+                sign_in_btn = await tab.query_selector(my_css_selector)
+                if sign_in_btn:
+                    await sign_in_btn.click()
+                    is_sign_in_btn_pressed = True
+            except Exception as exc:
+                debug.log(f"[TICKETPLUS AUTOFILL] sign-in button click error: {exc}")
+                pass
+
+            if not is_sign_in_btn_pressed:
+                action_btns = None
                 try:
-                    # full screen mode.
-                    my_css_selector = 'button.v-btn > span.v-btn__content > i.mdi-account'
-                    sign_in_btn = await tab.query_selector(my_css_selector)
-                    if sign_in_btn:
-                        await sign_in_btn.click()
-                        is_sign_in_btn_pressed = True
-                        await asyncio.sleep(0.2)
+                    my_css_selector = 'div.px-4.py-3.drawerItem.cursor-pointer'
+                    action_btns = await tab.query_selector_all(my_css_selector)
                 except Exception as exc:
-                    debug.log(f"[TICKETPLUS AUTOFILL] sign-in button click error: {exc}")
+                    debug.log(f"[TICKETPLUS AUTOFILL] drawer items query error: {exc}")
                     pass
+                if action_btns:
+                    debug.log(f"[TICKETPLUS AUTOFILL] action buttons len: {len(action_btns)}")
+                    if len(action_btns) >= 4:
+                        try:
+                            await action_btns[3].click()
+                            is_sign_in_btn_pressed = True
+                        except Exception as exc:
+                            debug.log(f"[TICKETPLUS AUTOFILL] action button click error: {exc}")
+                            pass
 
-                if not is_sign_in_btn_pressed:
-                    action_btns = None
+            # Give the dialog its open animation before looking for the fields.
+            await asyncio.sleep(0.6)
+
+        is_filled_form, is_submited = await nodriver_ticketplus_account_sign_in(tab, config_dict)
+        if is_filled_form:
+            _state["signin_form_filled"] = True
+            if is_submited:
+                # The login API answers within a second or two; wait for the cookie.
+                for _ in range(10):
+                    await asyncio.sleep(0.5)
+                    is_user_signin = await nodriver_ticketplus_is_signin(tab)
+                    if is_user_signin:
+                        break
+                if not is_user_signin:
+                    # One submit only: the site empties the form after a refusal, and
+                    # filling it again would just repeat the same wrong login.
                     try:
-                        my_css_selector = 'div.px-4.py-3.drawerItem.cursor-pointer'
-                        action_btns = await tab.query_selector_all(my_css_selector)
-                    except Exception as exc:
-                        debug.log(f"[TICKETPLUS AUTOFILL] drawer items query error: {exc}")
-                        pass
-                    if action_btns:
-                        debug.log(f"[TICKETPLUS AUTOFILL] action buttons len: {len(action_btns)}")
-                        if len(action_btns) >= 4:
-                            try:
-                                await action_btns[3].click()
-                            except Exception as exc:
-                                debug.log(f"[TICKETPLUS AUTOFILL] action button click error: {exc}")
-                                pass
-
-                is_filled_form, is_submited = await nodriver_ticketplus_account_sign_in(tab, config_dict)
-                if is_filled_form:
-                    _state["signin_form_filled"] = True
+                        error_text = await tab.evaluate(CONST_TICKETPLUS_LOGIN_ERROR_JS)
+                    except Exception:
+                        error_text = ""
+                    print("[TICKETPLUS] 自動登入已送出但尚未成功" +
+                          (f"（網站訊息：{error_text}）" if error_text else "") +
+                          "，不會重複送出，請檢查手機號碼/密碼或手動登入。")
+        else:
+            _state["signin_fill_tries"] = _state.get("signin_fill_tries", 0) + 1
+            if _state["signin_fill_tries"] >= CONST_TICKETPLUS_SIGNIN_MAX_FILL_TRIES:
+                _state["signin_gave_up"] = True
+                print("[TICKETPLUS] 找不到可填寫的登入欄位（已試 %d 次），停止自動登入，請手動登入。" % _state["signin_fill_tries"])
 
     return is_user_signin
 
@@ -2212,10 +2405,19 @@ async def nodriver_ticketplus_main(tab, url, config_dict, ocr, Captcha_Browser):
         config_homepage = config_dict["homepage"].lower().rstrip('/')
         is_homepage_target = config_homepage in ['https://ticketplus.com.tw', 'ticketplus.com.tw']
         if not is_homepage_target and url.lower() != config_dict["homepage"].lower():
-            try:
-                await tab.get(config_dict["homepage"])
-            except Exception as e:
-                pass
+            # Go to the target page after login, but only a few times: if the site
+            # sends that page straight back to the home page (event not open yet,
+            # expired link), retrying on every loop pass is an endless reload.
+            redirects = _state.get("homepage_redirects", 0)
+            if redirects < CONST_TICKETPLUS_MAX_HOMEPAGE_REDIRECTS:
+                _state["homepage_redirects"] = redirects + 1
+                try:
+                    await tab.get(config_dict["homepage"])
+                except Exception as e:
+                    pass
+            elif redirects == CONST_TICKETPLUS_MAX_HOMEPAGE_REDIRECTS:
+                _state["homepage_redirects"] = redirects + 1
+                print("[TICKETPLUS] 登入後已多次前往設定的網址仍被導回首頁，停止自動導向，請確認網址是否正確或活動是否已開賣。")
 
     # https://ticketplus.com.tw/activity/XXX
     if '/activity/' in url.lower():

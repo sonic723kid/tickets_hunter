@@ -2767,8 +2767,13 @@ async def nodriver_hkticketing_main(tab, url, config_dict):
     if is_hkticketing_sign_in_page:
         hkticketing_account = config_dict["accounts"]["hkticketing_account"].strip()
         hkticketing_password = config_dict["accounts"]["hkticketing_password"].strip()
-        if len(hkticketing_account) > 4:
+        login_success = False
+        if len(hkticketing_account) > 4 and not util.login_attempt_blocked("HKTICKETING", hkticketing_account, min_interval=3.0):
             login_success = await nodriver_hkticketing_login(tab, hkticketing_account, hkticketing_password, config_dict=config_dict)
+            if login_success:
+                # A refused login reloads this page with an empty form; without a
+                # limit it would be filled and submitted on every loop pass.
+                util.login_attempt_record("HKTICKETING", hkticketing_account, max_attempts=4)
 
             # Wait for login to complete and redirect to homepage
             if login_success:
@@ -2790,6 +2795,11 @@ async def nodriver_hkticketing_main(tab, url, config_dict):
                                 await asyncio.sleep(1.0)
                 except Exception as redirect_error:
                     debug.log(f"[HKTICKETING LOGIN] Redirect error: {redirect_error}")
+
+    else:
+        _hk_acc = config_dict["accounts"].get("hkticketing_account", "").strip()
+        if _hk_acc:
+            util.login_attempt_reset("HKTICKETING", _hk_acc)
 
     # Date selection page (shows/show.aspx?)
     if 'shows/show.aspx?' in url:
