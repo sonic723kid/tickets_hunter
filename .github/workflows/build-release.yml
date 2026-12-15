@@ -4,10 +4,16 @@ on:
   push:
     tags:
       - 'v*'  # Trigger on tags like v2025.11.03
-  # Dry run: builds and verifies both bundles, but creates no release, uploads
-  # nothing, signs nothing and sends no Discord message. Every step that
-  # publishes is gated on github.event_name == 'push'.
+  # Dry run: builds and verifies the Windows bundle, but creates no release,
+  # uploads nothing, signs nothing and sends no Discord message. macOS builds
+  # only when build_macos is true. Every step that publishes is gated on
+  # github.event_name == 'push'.
   workflow_dispatch:
+    inputs:
+      build_macos:
+        description: Build the macOS arm64 bundle
+        type: boolean
+        default: false
 
 permissions:
   contents: write  # Required for creating releases
@@ -210,7 +216,9 @@ jobs:
   build-macos:
     # Runs after build-windows so the draft release already exists: this job
     # only uploads assets to it and never touches the release notes.
+    # Skipped on tag pushes. Runs only for a manual dispatch with build_macos.
     needs: build-windows
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_macos == true }}
 
     # Apple Silicon only. Intel Macs are not a supported target - anyone on one
     # can still run from source. (macos-13 is retired; macos-15-intel, the last
