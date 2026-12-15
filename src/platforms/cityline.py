@@ -149,6 +149,20 @@ async def nodriver_cityline_login(tab, cityline_account, config_dict):
         except Exception as exc:
             debug.log(f"[CITYLINE LOGIN] Step 2 error: {exc}")
 
+def _cityline_keyword_groups(keyword_string):
+    """把使用者填的關鍵字字串拆成「依優先順序」的關鍵字組清單。
+
+    解析方式與 util.is_row_match_keyword 相同（json.loads("[" + s + "]")），
+    解析失敗回傳空清單（與原本「解析失敗＝不命中」一致）。每一組再交給
+    util.is_row_match_keyword 單獨比對，所以空格 AND／完整字串的比對語意不變。
+    """
+    try:
+        groups = json.loads("[" + keyword_string + "]")
+    except Exception:
+        groups = []
+    return groups
+
+
 async def nodriver_cityline_date_auto_select(tab, config_dict):
     """
     Cityline date selection with conditional fallback mechanism
@@ -192,6 +206,8 @@ async def nodriver_cityline_date_auto_select(tab, config_dict):
         # Match keyword
         debug.log(f"[DATE KEYWORD] Matching keyword: {date_keyword}")
 
+        # 先收集各場次文字（讀取失敗就停在那一列，與原本行為相同）
+        row_items = []
         for row in formated_area_list:
             row_text = ""
             try:
@@ -203,11 +219,19 @@ async def nodriver_cityline_date_auto_select(tab, config_dict):
 
             if len(row_text) > 0:
                 debug.log(f"[DEBUG] row_text: {row_text}")
-                is_match_area = util.is_row_match_keyword(date_keyword, row_text)
-                if is_match_area:
+                row_items.append((row, row_text))
+
+        # 關鍵字優先順序：關鍵字在外層、場次在內層（比照 kktix）。
+        # 第一組有命中的關鍵字就採用它的結果，不再往下找較低優先序的關鍵字。
+        for keyword_item in _cityline_keyword_groups(date_keyword):
+            single_keyword = json.dumps(keyword_item, ensure_ascii=False)
+            for row, row_text in row_items:
+                if util.is_row_match_keyword(single_keyword, row_text):
                     matched_blocks.append(row)
                     if auto_select_mode == CONST_FROM_TOP_TO_BOTTOM:
                         break
+            if len(matched_blocks) > 0:
+                break
 
     debug.log(f"[DATE KEYWORD] Matched {len(matched_blocks)} dates")
 
@@ -584,18 +608,27 @@ async def nodriver_cityline_area_auto_select(tab, config_dict):
         matched_areas = list(available_areas)
     else:
         for row, clean_text in available_areas:
-            if len(clean_text) == 0:
-                continue
-            debug.log(f"[DEBUG] row_text: {clean_text}")
+            if len(clean_text) > 0:
+                debug.log(f"[DEBUG] row_text: {clean_text}")
 
-            # Reuse the shared matcher so area_keyword format "a","b"=OR / "a b"=AND /
-            # "a"=exact all work (issue #367). Matching the clean zone name + price only
-            # (not the noisy full row) stops short tokens like "GA"/"799" from hitting
-            # status text or seat counts and selecting the wrong zone across events.
-            if util.is_row_match_keyword(area_keyword, clean_text):
-                matched_areas.append((row, clean_text))
-                if auto_select_mode == CONST_FROM_TOP_TO_BOTTOM:
-                    break
+        # 關鍵字優先順序：關鍵字在外層、票區在內層（比照 kktix）。
+        # 第一組有命中的關鍵字就採用它的結果，不再往下找較低優先序的關鍵字。
+        for keyword_item in _cityline_keyword_groups(area_keyword):
+            single_keyword = json.dumps(keyword_item, ensure_ascii=False)
+            for row, clean_text in available_areas:
+                if len(clean_text) == 0:
+                    continue
+
+                # Reuse the shared matcher so area_keyword format "a","b"=OR / "a b"=AND /
+                # "a"=exact all work (issue #367). Matching the clean zone name + price only
+                # (not the noisy full row) stops short tokens like "GA"/"799" from hitting
+                # status text or seat counts and selecting the wrong zone across events.
+                if util.is_row_match_keyword(single_keyword, clean_text):
+                    matched_areas.append((row, clean_text))
+                    if auto_select_mode == CONST_FROM_TOP_TO_BOTTOM:
+                        break
+            if len(matched_areas) > 0:
+                break
 
     debug.log(f"[AREA KEYWORD] Matched {len(matched_areas)} areas")
 

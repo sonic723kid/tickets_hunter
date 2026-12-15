@@ -20,6 +20,7 @@ from tornado.web import StaticFileHandler
 
 import requests
 import util
+import handoff_panel_api  # 手機控制面板 API（結帳接手，路線③）
 
 from typing import (
     Dict,
@@ -47,7 +48,7 @@ except Exception as exc:
 # Get script directory for resource paths
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
-CONST_APP_VERSION = "TicketsHunter (2026.11.11)"
+CONST_APP_VERSION = "TicketsHunter (2026.12.05)"
 
 CONST_MAXBOT_ANSWER_ONLINE_FILE = "MAXBOT_ONLINE_ANSWER.txt"
 CONST_MAXBOT_CONFIG_FILE = "settings.json"
@@ -283,6 +284,19 @@ def get_default_config():
     config_dict["advanced"]["telegram_bot_token"] = ""
     config_dict["advanced"]["telegram_chat_id"] = ""
     config_dict["advanced"]["telegram_message"] = ""
+
+    # 結帳接手（路線③）：預設關閉，不影響原本行為。說明見 README_payment_handoff.md
+    config_dict["advanced"]["payment_handoff"] = {
+        "enable": False,
+        "start_hidden": True,
+        "hide_method": "minimize",
+        "window_mode": "phone",
+        "phone_width": 500,
+        "phone_height": 0,
+        "scroll_to_pay": True,
+        "extra_selectors": "",
+        "remote_link": "",
+    }
 
     # Keyword priority fallback (Feature 003)
     config_dict["date_auto_fallback"] = False  # default: strict mode (avoid unwanted purchases)
@@ -1094,9 +1108,19 @@ async def main_server():
         ("/ocr", OcrHandler),
         ("/query", QueryHandler),
         ("/question", QuestionHandler),
+
+        # 手機控制面板（/panel.html）與結帳接手 API
+        *handoff_panel_api.get_routes(),
+
         ('/(.*)', NoCacheStaticFileHandler, {"path": os.path.join(SCRIPT_DIR, 'www')}),
     ])
     app.ocr = ocr;
+    app.handoff_helpers = {
+        "is_valid_profile_name": is_valid_profile_name,
+        "get_instance_status": get_instance_status,
+        "get_instance_state_filepath": get_instance_state_filepath,
+        "load_json": load_json,
+    }
     app.version = CONST_APP_VERSION;
 
     # Get server_port from config, fallback to default (Issue #156)
@@ -1113,6 +1137,7 @@ async def main_server():
 
     url = "http://127.0.0.1:" + str(server_port) + "/settings.html"
     print("goto url:", url)
+    print("手機控制面板: http://<這台電腦的 Tailscale IP 或名稱>:" + str(server_port) + "/panel.html")
     webbrowser.open_new(url)
     await asyncio.Event().wait()
 

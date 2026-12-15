@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<title>搶票引擎 · 手機面板</title>
+<link rel="icon" href="/favicon-32x32.png" sizes="32x32" type="image/png">
+<!--
+  手機控制面板（結帳接手，路線③ 初版）
+  - 純 HTML + 少量 JS，不依賴任何框架；資料來自既有 tornado server。
+  - 啟動/停止/暫停/繼續沿用既有 /run /stop /pause /resume；
+    狀態與接手指令走 /handoff/status、/handoff/command、/handoff/config（handoff_panel_api.py）。
+  - 每 2 秒輪詢一次狀態；偵測到「待付款」會震動（Android）並閃標題。
+-->
+<style>
+  :root { --bg:#f4f5f7; --card:#fff; --fg:#1d1d1f; --muted:#6e6e73; --line:#e3e3e8;
+          --run:#0a84ff; --wait:#ff9f0a; --ok:#30d158; --hot:#ff2d55; --off:#8e8e93; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#000; --card:#1c1c1e; --fg:#f5f5f7; --muted:#a1a1a6; --line:#2c2c2e; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,"PingFang TC","Noto Sans TC","Microsoft JhengHei",sans-serif;
+         background:var(--bg); color:var(--fg); padding:12px 12px calc(24px + env(safe-area-inset-bottom)); }
+  .wrap { max-width:520px; margin:0 auto; }
+  h1 { font-size:18px; margin:4px 2px 10px; display:flex; justify-content:space-between; align-items:center; }
+  select, input[type=text], input[type=number] { font-size:16px; padding:6px 8px; border-radius:8px;
+         border:1px solid var(--line); background:var(--card); color:var(--fg); }
+  .card { background:var(--card); border-radius:14px; padding:14px; margin-bottom:12px; border:1px solid var(--line); }
+  .badge { display:inline-block; font-size:22px; font-weight:700; padding:8px 14px; border-radius:12px; color:#fff; background:var(--off); }
+  .s-running { background:var(--run); } .s-paused,.s-waiting_sale,.s-starting { background:var(--wait); }
+  .s-checkout { background:var(--hot); animation:pulse 1s infinite; } .s-left_checkout { background:var(--ok); }
+  .s-stopped { background:var(--off); }
+  @keyframes pulse { 50% { opacity:.6; } }
+  .muted { color:var(--muted); font-size:13px; }
+  .url { word-break:break-all; font-size:13px; background:var(--bg); padding:8px; border-radius:8px; margin-top:6px; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  button, .btn { font-size:16px; padding:12px 10px; border-radius:10px; border:0; background:var(--bg);
+         color:var(--fg); font-weight:600; text-align:center; text-decoration:none; display:block; width:100%; }
+  button:active, .btn:active { opacity:.6; }
+  .primary { background:var(--run); color:#fff; } .danger { background:var(--hot); color:#fff; }
+  .good { background:var(--ok); color:#fff; } .warn { background:var(--wait); color:#fff; }
+  .hot { border:2px solid var(--hot); }
+  .row { display:flex; justify-content:space-between; align-items:center; padding:8px 0; border-bottom:1px solid var(--line); gap:8px; }
+  .row:last-child { border-bottom:0; }
+  .row input[type=text] { flex:1; min-width:0; }
+  .row input[type=number] { width:96px; }
+  details summary { font-weight:700; cursor:pointer; padding:2px 0; }
+  .hide { display:none !important; }
+  #toast { position:fixed; left:50%; bottom:calc(16px + env(safe-area-inset-bottom)); transform:translateX(-50%);
+           background:rgba(0,0,0,.8); color:#fff; padding:8px 14px; border-radius:10px; font-size:14px; opacity:0; transition:opacity .2s; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>
+    <span>搶票引擎</span>
+    <select id="profile" aria-label="設定檔 / 實例"><option value="">default</option></select>
+  </h1>
+
+  <!-- 狀態 -->
+  <div class="card">
+    <div class="muted">引擎狀態</div>
+    <div style="margin:8px 0"><span id="badge" class="badge">連線中…</span></div>
+    <div id="detail" class="muted"></div>
+    <div id="lastUrl" class="url hide"></div>
+    <div id="warn" class="muted hide" style="color:var(--hot);margin-top:6px"></div>
+  </div>
+
+  <!-- 待付款：遠端桌面接手 -->
+  <div id="checkoutCard" class="card hot hide">
+    <div style="font-size:18px;font-weight:700">已搶到，請完成付款</div>
+    <p style="margin:8px 0">請<b>用遠端桌面連進家裡那台電腦</b>，瀏覽器已經叫到前景、捲到付款按鈕（紅框），你只需要確認並完成銀行驗證（OTP）。</p>
+    <div class="muted">平台：<span id="coPlatform"></span>　已經過：<span id="coElapsed"></span></div>
+    <div class="url" id="coUrl"></div>
+    <div class="muted" style="margin-top:4px">⚠️ 這個連結只在家裡那個瀏覽器有效（座位綁在那個 session），在手機直接開通常會失敗。</div>
+    <div class="grid" style="margin-top:10px">
+      <a id="remoteLink" class="btn primary hide" href="#">開啟遠端桌面</a>
+      <button data-cmd="refit" class="primary">重新擺放視窗</button>
+      <button data-cmd="scroll">捲到付款鈕</button>
+      <button data-cmd="dismiss" class="good">付款完成・清除</button>
+    </div>
+    <div class="muted" style="margin-top:6px">遠端桌面連上後畫面比例變了？按「重新擺放視窗」，會依目前解析度重新排版。</div>
+  </div>
+
+  <!-- 引擎控制 -->
+  <div class="card">
+    <div class="muted" style="margin-bottom:8px">引擎控制</div>
+    <div class="grid">
+      <button id="btnRun" class="primary">啟動</button>
+      <button id="btnStop" class="danger">停止</button>
+      <button id="btnPause" class="warn">暫停</button>
+      <button id="btnResume">繼續</button>
+    </div>
+    <div class="muted" style="margin:12px 0 8px">家裡的瀏覽器視窗</div>
+    <div class="grid">
+      <button data-cmd="show">顯示視窗</button>
+      <button data-cmd="hide">隱藏視窗</button>
+    </div>
+  </div>
+
+  <!-- 結帳接手設定 -->
+  <div class="card">
+    <details id="cfgBox">
+      <summary>結帳接手設定</summary>
+      <div class="row"><span>啟用結帳接手</span><input type="checkbox" id="c_enable"></div>
+      <div class="row"><span>隱藏常駐（啟動後藏起視窗）</span><input type="checkbox" id="c_start_hidden"></div>
+      <div class="row"><span>真正 headless<br><span class="muted">啟用接手時請關閉</span></span><input type="checkbox" id="c_headless"></div>
+      <div class="row"><span>隱藏方式</span>
+        <select id="c_hide_method"><option value="minimize">最小化</option><option value="offscreen">移到螢幕外</option></select></div>
+      <div class="row"><span>接手時視窗</span>
+        <select id="c_window_mode"><option value="phone">手機比例（窄高）</option><option value="maximize">最大化</option></select></div>
+      <div class="row"><span>手機比例寬 / 高(0=自動)</span>
+        <span><input type="number" id="c_phone_width" min="0"> <input type="number" id="c_phone_height" min="0"></span></div>
+      <div class="row"><span>自動捲到付款鈕</span><input type="checkbox" id="c_scroll_to_pay"></div>
+      <div class="row"><span>額外按鈕 selector</span><input type="text" id="c_extra_selectors" placeholder="#payBtn, .checkout"></div>
+      <div class="row"><span>遠端桌面連結</span><input type="text" id="c_remote_link" placeholder="rdp://full%20address=s:100.x.y.z"></div>
+      <button id="btnSaveCfg" class="primary" style="margin-top:10px">儲存設定</button>
+      <div class="muted" style="margin-top:6px">「隱藏常駐 / headless」要下次啟動引擎才生效；視窗比例、selector 會熱更新。</div>
+    </details>
+  </div>
+  <div class="muted" style="text-align:center"><a href="settings.html">完整設定頁</a></div>
+</div>
+<div id="toast"></div>
+
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const STATE_TEXT = {
+    starting: "啟動中", running: "執行中", paused: "等待（已暫停）", waiting_sale: "等待開賣",
+    checkout: "已搶到・待付款", left_checkout: "已離開結帳頁", stopped: "已停止"
+  };
+  let lastOverall = "";
+  let titleTimer = null;
+  let checkoutSince = 0;
+
+  function profile() { return $("profile").value; }
+  function q(extra) {
+    const p = new URLSearchParams(extra || {});
+    if (profile()) p.set("profile", profile());
+    const s = p.toString();
+    return s ? "?" + s : "";
+  }
+  function toast(msg) {
+    const t = $("toast"); t.textContent = msg; t.style.opacity = 1;
+    clearTimeout(toast._t); toast._t = setTimeout(() => (t.style.opacity = 0), 1800);
+  }
+  async function getJSON(url) {
+    const r = await fetch(url, { cache: "no-store" });
+    return r.json();
+  }
+  async function postJSON(url, body) {
+    const r = await fetch(url, { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" } });
+    return r.json();
+  }
+
+  function alertCheckout(on) {
+    if (on) {
+      if (navigator.vibrate) navigator.vibrate([400, 200, 400, 200, 400]);
+      if (!titleTimer) {
+        let f = false;
+        titleTimer = setInterval(() => { document.title = (f = !f) ? "【待付款】請接手！" : "搶票引擎 · 手機面板"; }, 800);
+      }
+    } else if (titleTimer) {
+      clearInterval(titleTimer); titleTimer = null; document.title = "搶票引擎 · 手機面板";
+    }
+  }
+
+  function fmtElapsed(sec) {
+    if (sec < 0) sec = 0;
+    const m = Math.floor(sec / 60), s = sec % 60;
+    return m + " 分 " + String(s).padStart(2, "0") + " 秒";
+  }
+
+  async function refresh() {
+    try {
+      const d = await getJSON("/handoff/status" + q());
+      const st = d.overall || "stopped";
+      const badge = $("badge");
+      badge.className = "badge s-" + st;
+      badge.textContent = STATE_TEXT[st] || st;
+
+      const h = d.handoff || {};
+      const inst = d.instance || {};
+      const bits = [];
+      bits.push("結帳接手：" + (d.handoff_enabled ? "已啟用" : "未啟用"));
+      if (inst.alive) bits.push(h.window_shown ? "視窗：顯示中" : "視窗：隱藏中");
+      if (inst.busy_sec) bits.push("主迴圈忙碌 " + inst.busy_sec + " 秒");
+      $("detail").textContent = bits.join("　");
+
+      const lu = inst.last_url || h.last_url || "";
+      $("lastUrl").textContent = lu ? "目前網址：" + lu : "";
+      $("lastUrl").classList.toggle("hide", !lu || st === "checkout");
+
+      const warn = [];
+      if (d.handoff_enabled && d.headless) warn.push("目前開著真正的 headless，結帳時無法叫出視窗；請在下方設定關閉 headless。");
+      if (h.message && st !== "checkout") warn.push(h.message);
+      $("warn").textContent = warn.join(" ");
+      $("warn").classList.toggle("hide", warn.length === 0);
+
+      const isCo = st === "checkout";
+      $("checkoutCard").classList.toggle("hide", !isCo);
+      if (isCo) {
+        $("coPlatform").textContent = h.platform || "-";
+        $("coUrl").textContent = h.checkout_url || "";
+        checkoutSince = h.checkout_since || 0;
+        const rl = d.remote_link || "";
+        $("remoteLink").classList.toggle("hide", !rl);
+        if (rl) $("remoteLink").href = rl;
+      }
+      alertCheckout(isCo);
+      if (isCo && lastOverall !== "checkout") toast("已搶到！請遠端接手付款");
+      lastOverall = st;
+    } catch (e) {
+      $("badge").className = "badge"; $("badge").textContent = "連不到家裡的電腦";
+    }
+  }
+
+  function tickElapsed() {
+    if (checkoutSince && lastOverall === "checkout") {
+      $("coElapsed").textContent = fmtElapsed(Math.floor(Date.now() / 1000) - checkoutSince);
+    }
+  }
+
+  async function loadProfiles() {
+    try {
+      const d = await getJSON("/instances");
+      const sel = $("profile");
+      const saved = localStorage.getItem("panel_profile") || "";
+      sel.innerHTML = "";
+      (d.instances || []).forEach((it) => {
+        const o = document.createElement("option");
+        o.value = it.id === "default" ? "" : it.id;
+        o.textContent = it.id;
+        sel.appendChild(o);
+      });
+      if ([...sel.options].some((o) => o.value === saved)) sel.value = saved;
+    } catch (e) {}
+  }
+
+  async function loadCfg() {
+    try {
+      const d = await getJSON("/handoff/config" + q());
+      const c = d.payment_handoff || {};
+      $("c_enable").checked = !!c.enable;
+      $("c_start_hidden").checked = !!c.start_hidden;
+      $("c_headless").checked = !!d.headless;
+      $("c_hide_method").value = c.hide_method || "minimize";
+      $("c_window_mode").value = c.window_mode || "phone";
+      $("c_phone_width").value = c.phone_width || 500;
+      $("c_phone_height").value = c.phone_height || 0;
+      $("c_scroll_to_pay").checked = c.scroll_to_pay !== false;
+      $("c_extra_selectors").value = c.extra_selectors || "";
+      $("c_remote_link").value = c.remote_link || "";
+    } catch (e) {}
+  }
+
+  async function saveCfg() {
+    const body = {
+      enable: $("c_enable").checked,
+      start_hidden: $("c_start_hidden").checked,
+      headless: $("c_headless").checked,
+      hide_method: $("c_hide_method").value,
+      window_mode: $("c_window_mode").value,
+      phone_width: parseInt($("c_phone_width").value || "500", 10),
+      phone_height: parseInt($("c_phone_height").value || "0", 10),
+      scroll_to_pay: $("c_scroll_to_pay").checked,
+      extra_selectors: $("c_extra_selectors").value,
+      remote_link: $("c_remote_link").value
+    };
+    if (body.enable && body.headless && !confirm("真正的 headless 無法在結帳時叫出視窗，確定要同時開啟？")) return;
+    const d = await postJSON("/handoff/config" + q(), body);
+    toast(d.ok ? "已儲存" : "儲存失敗");
+    refresh();
+  }
+
+  async function sendCmd(cmd) {
+    if (cmd === "dismiss" && !confirm("確定已完成（或放棄）付款，清除待付款狀態？")) return;
+    const d = await postJSON("/handoff/command" + q(), { cmd: cmd });
+    toast(d.ok ? "已送出：" + cmd : "失敗：" + (d.error || ""));
+    setTimeout(refresh, 800);
+  }
+
+  async function control(path, label, ask) {
+    if (ask && !confirm(ask)) return;
+    try { await getJSON(path + q()); toast(label); } catch (e) { toast("失敗"); }
+    setTimeout(refresh, 1200);
+  }
+
+  document.querySelectorAll("[data-cmd]").forEach((b) => b.addEventListener("click", () => sendCmd(b.dataset.cmd)));
+  $("btnRun").onclick = () => control("/run", "已送出啟動", "啟動引擎？");
+  $("btnStop").onclick = () => control("/stop", "已送出停止", "停止引擎？（會關閉家裡的瀏覽器）");
+  $("btnPause").onclick = () => control("/pause", "已暫停");
+  $("btnResume").onclick = () => control("/resume", "已繼續");
+  $("btnSaveCfg").onclick = saveCfg;
+  $("profile").onchange = () => { localStorage.setItem("panel_profile", profile()); loadCfg(); refresh(); };
+
+  loadProfiles().then(() => { loadCfg(); refresh(); });
+  setInterval(refresh, 2000);
+  setInterval(tickElapsed, 1000);
+})();
+</script>
+</body>
+</html>

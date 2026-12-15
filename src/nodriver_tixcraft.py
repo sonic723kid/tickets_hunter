@@ -32,6 +32,7 @@ import urllib.parse
 
 import util
 import settings
+import payment_handoff  # 結帳接手（路線③）：隱藏常駐＋結帳瞬間叫出視窗
 from NonBrowser import NonBrowser
 
 try:
@@ -454,6 +455,10 @@ async def nodrver_block_urls(tab, config_dict):
         # Cookie consent geolocation
         '*geolocation.onetrust.com/*',
 
+        # Ketch consent manager (TixCraft family, replaced OneTrust)
+        '*ketchcdn.com/*',
+        '*ketchjs.com/*',
+
         # Ad / behavior trackers on the legacy ASP.NET sites (KHAM, Ticket.com,
         # UDN) -- audit 2026-08-23. A/B verified: ticket links, buttons, body
         # text and console error count are identical with these blocked.
@@ -466,6 +471,7 @@ async def nodrver_block_urls(tab, config_dict):
         '*analytics.tiktok.com/*',
         '*tiktokw.us/*',
         '*ib.adnxs.com/*',
+        '*tag.flvcdn.net/*',  # Meta CAPI Gateway loader
 
         # AviviD / Likr (Ticket.com): behavior tracking + push marketing
         '*.likr.tw/*',
@@ -705,7 +711,8 @@ async def reload_config(config_dict, last_mtime, config_filepath):
                         "tixcraft_soft_block_delay",
                         "idle_keyword", "resume_keyword", "idle_keyword_second", "resume_keyword_second",
                         "discord_webhook_url", "telegram_bot_token", "telegram_chat_id",
-                        "discount_code"
+                        "discount_code",
+                        "payment_handoff"
                     ]
                     for field in adv_fields:
                         if field in new_config["advanced"]:
@@ -789,6 +796,11 @@ async def main(args):
                     print(f"[MCP DEBUG] Warning: Could not save port to file: {e}")
             initial_tab = driver.main_tab
             if initial_tab:
+                if config_dict["advanced"]["headless"]:
+                    if not await nodriver_fix_headless_client_hints(driver, initial_tab, config_dict):
+                        util.create_debug_logger(config_dict).log(
+                            "[HEADLESS] Warning: native Client Hints not restored; "
+                            "navigator.userAgentData may be empty (detectable)")
                 await nodrver_block_urls(initial_tab, config_dict)
             tab = await nodriver_goto_homepage(driver, config_dict)
             if tab is None:
@@ -798,6 +810,8 @@ async def main(args):
                 tab = await nodrver_block_urls(tab, config_dict)
             if not config_dict["advanced"]["headless"]:
                 await nodriver_resize_window(tab, config_dict)
+            # 結帳接手：隱藏常駐模式下，啟動後就把視窗藏起來（未啟用時只寫狀態檔）
+            await payment_handoff.on_browser_started(tab, config_dict)
         else:
             print("無法使用nodriver，程式無法繼續工作")
             sys.exit()
@@ -888,6 +902,7 @@ async def main(args):
             # shows offline on the next poll (no 30s heartbeat timeout wait).
             util.force_remove_file(util.get_instance_state_path(CONST_MAXBOT_INT28_QUIT_FILE))
             util.force_remove_file(util.get_instance_state_path(heartbeat_filename))
+            payment_handoff.report_stopped()
             break
 
         if url is None:
@@ -917,6 +932,11 @@ async def main(args):
             instance_suffix = "" if util.get_instance_id() == "default" else f" [{util.get_instance_id()}]"
             print("BOT Paused." + instance_suffix)
         last_paused_state = is_maxbot_paused
+
+        # 結帳接手：處理手機面板指令（顯示/重新擺放/隱藏視窗…）並回報引擎狀態
+        await payment_handoff.poll_commands(tab, config_dict)
+        payment_handoff.report_engine_state(url, paused=is_maxbot_paused,
+            waiting_sale=bool(config_dict.get("refresh_datetime", "")) and not refresh_datetime_state["reached"])
 
         if len(url) > 0 :
             if url != last_url:
@@ -1017,6 +1037,11 @@ async def main(args):
             tab = await nodriver_kham_main(tab, url, config_dict, ocr)
 
         # https://ticketplus.com.tw/*
+        # Stop after a purchase until the user opens an activity page again (#422).
+        if ticketplus_purchase_done and 'ticketplus.com' in url and is_ticketplus_event_page(url):
+            print("[TICKETPLUS] Activity page opened after purchase, resuming")
+            ticketplus_purchase_done = False
+
         if 'ticketplus.com' in url and not ticketplus_purchase_done:
             tp_status = await nodriver_ticketplus_main(tab, url, config_dict, ocr, Captcha_Browser)
 

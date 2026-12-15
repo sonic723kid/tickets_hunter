@@ -378,9 +378,10 @@ async def nodriver_funone_date_auto_select(tab, url, config_dict):
         if date_keyword and len(date_keyword) > 0:
             keywords = util.parse_keyword_string_to_array(date_keyword)
 
-            for i, session in enumerate(sessions):
-                session_text = session.get('text', '') if isinstance(session, dict) else str(session)
-                for kw in keywords:
+            # 關鍵字優先順序：關鍵字在外層、場次在內層（比照 kktix），第一個命中的關鍵字優先
+            for kw in keywords:
+                for i, session in enumerate(sessions):
+                    session_text = session.get('text', '') if isinstance(session, dict) else str(session)
                     if kw.lower() in session_text.lower():
                         target_index = i
                         debug.log(f"[FUNONE] Keyword '{kw}' matched session: {session_text}")
@@ -596,12 +597,13 @@ async def nodriver_funone_area_auto_select(tab, url, config_dict):
         if area_keyword and len(area_keyword) > 0:
             keywords = util.parse_keyword_string_to_array(area_keyword)
 
-            for i, ticket in enumerate(tickets):
-                # Use text first, fallback to fullText for keyword matching
-                ticket_text = ticket.get('text', '') or ticket.get('fullText', '')
-                if not ticket_text:
-                    continue
-                for kw in keywords:
+            # 關鍵字優先順序：關鍵字在外層、票區在內層（比照 kktix），第一個命中的關鍵字優先
+            for kw in keywords:
+                for i, ticket in enumerate(tickets):
+                    # Use text first, fallback to fullText for keyword matching
+                    ticket_text = ticket.get('text', '') or ticket.get('fullText', '')
+                    if not ticket_text:
+                        continue
                     if kw.lower() in ticket_text.lower():
                         target_index = i
                         debug.log(f"[FUNONE] Keyword '{kw}' matched ticket: {ticket_text[:50]}")

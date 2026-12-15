@@ -12,6 +12,7 @@ import traceback
 from zendriver import cdp
 
 import util
+import payment_handoff
 from nodriver_common import (
     check_and_handle_pause,
     evaluate_with_pause_check,
@@ -43,6 +44,7 @@ __all__ = [
     "nodriver_ticketplus_check_next_button",
     "nodriver_ticketplus_order_exclusive_code",
     "nodriver_ticketplus_main",
+    "is_ticketplus_event_page",
 ]
 
 _state = {}
@@ -207,6 +209,15 @@ def _ticketplus_path_segment_count(url):
     which would inflate split('/') by one and break page-type routing.
     """
     return len(url.rstrip('/').split('/'))
+
+
+def is_ticketplus_event_page(url):
+    """True on an activity page (https://ticketplus.com.tw/activity/XXX).
+
+    Only a user opens this page after a purchase, so it is where the main
+    loop lifts its stop-after-purchase guard for the next event (#422).
+    """
+    return '/activity/' in url.lower() and _ticketplus_path_segment_count(url) == 5
 
 
 async def nodriver_ticketplus_detect_layout_style(tab, config_dict=None):
@@ -590,10 +601,10 @@ async def nodriver_ticketplus_date_auto_select(tab, config_dict):
                 except Exception:
                     kw_array = [original_keyword.strip('"').strip("'").strip()]
 
-                for s in sessions:
-                    session_text = (s.get('date', '') + ' ' + s.get('name', '')).lower()
-                    for kw_item in kw_array:
-                        sub_kws = [k.strip() for k in kw_item.split(' ') if k.strip()]
+                for kw_item in kw_array:
+                    sub_kws = [k.strip() for k in kw_item.split(' ') if k.strip()]
+                    for s in sessions:
+                        session_text = (s.get('date', '') + ' ' + s.get('name', '')).lower()
                         if all(k.lower() in session_text for k in sub_kws):
                             target_session = s
                             break
@@ -690,19 +701,22 @@ async def nodriver_ticketplus_date_auto_select(tab, config_dict):
 
                         console.log('[TicketPlus] Parsed keywords:', keywords);
 
-                        for (let i = 0; i < sessionContainers.length; i++) {{
-                            const container = sessionContainers[i];
-                            const text = container.textContent || '';
-                            const normalizedText = text.replace(/[\\s\\u3000]/g, '').toLowerCase();
-
-                            for (let keyword of keywords) {{
-                                const normalizedKeyword = keyword.replace(/[\\s\\u3000]/g, '').toLowerCase();
+                        // 關鍵字優先順序：關鍵字在外層、場次在內層（比照 kktix）。
+                        // 某一組關鍵字有命中，就只保留這組命中的場次，不再往下找較低優先序的關鍵字。
+                        for (let keyword of keywords) {{
+                            const normalizedKeyword = keyword.replace(/[\\s\\u3000]/g, '').toLowerCase();
+                            for (let i = 0; i < sessionContainers.length; i++) {{
+                                const container = sessionContainers[i];
+                                const text = container.textContent || '';
+                                const normalizedText = text.replace(/[\\s\\u3000]/g, '').toLowerCase();
                                 if (normalizedText.includes(normalizedKeyword)) {{
                                     matchedContainers.push(container);
                                     console.log('[TicketPlus] Keyword "' + keyword + '" matched container ' + i);
                                     console.log('  -> Text preview:', text.substring(0, 100).replace(/\\n/g, ' '));
-                                    break;
                                 }}
+                            }}
+                            if (matchedContainers.length > 0) {{
+                                break;
                             }}
                         }}
                     }} else {{
@@ -1223,7 +1237,9 @@ async def nodriver_ticketplus_click_next_button_unified(tab, config_dict):
     debug.log("Unified next button clicker started")
 
     try:
-        if await sleep_with_pause_check(tab, 0.6, config_dict):
+        # No fixed pre-click sleep: the loop below already waits out a button
+        # that is still disabled, so an enabled one is clicked at once.
+        if await check_and_handle_pause(config_dict):
             return False
 
         # The button is polled from here rather than from a timer inside the
@@ -2203,13 +2219,12 @@ async def nodriver_ticketplus_main(tab, url, config_dict, ocr, Captcha_Browser):
 
     # https://ticketplus.com.tw/activity/XXX
     if '/activity/' in url.lower():
-        is_event_page = False
-        if _ticketplus_path_segment_count(url)==5:
-            is_event_page = True
+        is_event_page = is_ticketplus_event_page(url)
 
         if is_event_page:
             _state["is_popup_confirm"] = False
             _state["order_page_visited"] = False
+            _state["purchase_completed"] = False  # next event after a purchase (#422)
 
             is_button_pressed = await nodriver_ticketplus_accept_realname_card(tab)
             debug.log(f"[TICKETPLUS] Realname Card: {is_button_pressed}")
@@ -2303,10 +2318,19 @@ async def nodriver_ticketplus_main(tab, url, config_dict, ocr, Captcha_Browser):
                 except Exception as exc:
                     debug.log(f"[TICKETPLUS] Confirmation page processing error: {exc}")
 
+                # 結帳接手（路線③）：確認頁處理完後，把同一個瀏覽器視窗叫到前景、
+                # 手機比例、捲到付款/確認按鈕。未啟用時不做任何事。
+                try:
+                    await payment_handoff.trigger(tab, config_dict, "TicketPlus", url,
+                        platform_selectors=["button.v-btn.primary", "button[type=submit]"])
+                except Exception as exc:
+                    debug.log(f"[HANDOFF] TicketPlus trigger error: {exc}")
+
             _state["purchase_completed"] = True
         else:
             _state["is_popup_confirm"] = False
     else:
+        payment_handoff.on_leave_checkout()
         _state["is_popup_confirm"] = False
 
     return _get_status()
