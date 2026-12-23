@@ -6,7 +6,7 @@ set PYTHONIOENCODING=utf-8
 cd /d "%~dp0src"
 if not exist "..\.venv\Scripts\python.exe" (
     echo [ERROR] 找不到 .venv，請先在專案資料夾執行：
-    echo     python -m venv .venv
+    echo     py -3.11 -m venv .venv
     echo     .venv\Scripts\python -m pip install -r requirement.txt
     pause
     exit /b 1

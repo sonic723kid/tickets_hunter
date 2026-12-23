@@ -10,7 +10,7 @@
 第一次使用前要先建立 `.venv`（只需做一次）：
 
 ```
-python -m venv .venv
+py -3.11 -m venv .venv
 .venv\Scripts\python -m pip install -r requirement.txt
 ```
 
