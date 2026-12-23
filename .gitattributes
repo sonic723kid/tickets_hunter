@@ -3,3 +3,6 @@
 # "text=auto" would renormalize every existing file.
 *.command text eol=lf
 *.sh text eol=lf
+# cmd.exe misparses LF batch files that contain UTF-8 text, and GitHub's
+# Download ZIP serves the stored bytes unless eol is pinned here.
+settings.bat text eol=crlf
