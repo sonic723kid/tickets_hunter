@@ -257,6 +257,7 @@ def get_default_config():
     config_dict["advanced"]["headless"] = False
     config_dict["advanced"]["verbose"] = True
     config_dict["advanced"]["show_timestamp"] = True
+    config_dict["advanced"]["log_to_file"] = False
     config_dict["advanced"]["auto_guess_options"] = False
     config_dict["advanced"]["user_guess_string"] = ""
     config_dict["advanced"]["discount_code"] = ""

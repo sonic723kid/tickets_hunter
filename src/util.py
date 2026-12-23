@@ -1273,6 +1273,9 @@ def get_debug_mode(config_dict):
 class DebugLogger:
     """Unified debug output. Timestamp controlled by show_timestamp setting."""
 
+    _log_file = None
+    _log_file_lock = threading.Lock()
+
     def __init__(self, config_dict=None, enabled=None):
         if enabled is not None:
             self.enabled = enabled
@@ -1281,11 +1284,52 @@ class DebugLogger:
         else:
             self.enabled = False
 
+    @classmethod
+    def init_log_file(cls, config_dict):
+        """Open a log file if log_to_file is enabled in settings."""
+        log_enabled = config_dict.get("advanced", {}).get("log_to_file", False)
+        if not log_enabled:
+            return
+        if cls._log_file is not None:
+            return
+        try:
+            log_dir = os.path.join(get_app_root(), "logs")
+            os.makedirs(log_dir, exist_ok=True)
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            instance_id = get_instance_id()
+            if instance_id != CONST_DEFAULT_INSTANCE_ID:
+                log_name = f"tickets_hunter_{instance_id}_{timestamp}.log"
+            else:
+                log_name = f"tickets_hunter_{timestamp}.log"
+            log_path = os.path.join(log_dir, log_name)
+            cls._log_file = open(log_path, "a", encoding="utf-8")
+            print(f"Log file: {log_path}")
+        except Exception:
+            cls._log_file = None
+
+    @classmethod
+    def close_log_file(cls):
+        """Close the log file if open."""
+        with cls._log_file_lock:
+            if cls._log_file is not None:
+                try:
+                    cls._log_file.close()
+                except Exception:
+                    pass
+                cls._log_file = None
+
     def log(self, *args):
         if not self.enabled or not args:
             return
         text = " ".join(str(a) for a in args)
         print(text)
+        if DebugLogger._log_file is not None:
+            with DebugLogger._log_file_lock:
+                try:
+                    DebugLogger._log_file.write(text + "\n")
+                    DebugLogger._log_file.flush()
+                except Exception:
+                    pass
 
 
 def create_debug_logger(config_dict=None, enabled=None):

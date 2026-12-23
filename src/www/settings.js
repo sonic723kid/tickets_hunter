@@ -49,6 +49,7 @@ const block_facebook_network = document.querySelector('#block_facebook_network')
 const headless = document.querySelector('#headless');
 const verbose = document.querySelector('#verbose');
 const show_timestamp = document.querySelector('#show_timestamp');
+const log_to_file = document.querySelector('#log_to_file');
 
 
 const ocr_captcha_enable = document.querySelector('#ocr_captcha_enable');
@@ -529,6 +530,7 @@ function renderAdvancedTabTranslations() {
     setSwitchLabelForInput('headless');
     setSwitchLabelForInput('verbose');
     setSwitchLabelForInput('show_timestamp');
+    setSwitchLabelForInput('log_to_file');
     setSwitchLabelForInput('tixcraft_allow_less_tickets');
     setSwitchLabelForInput('ocr_captcha_enable');
     setSwitchLabelForInput('ocr_captcha_force_submit');
@@ -557,6 +559,7 @@ function renderAdvancedTabTranslations() {
     setRowLabelForField('headless', fieldLabel('Headless mode', 'headless'));
     setRowLabelForField('verbose', fieldLabel('Verbose logs', 'verbose'));
     setRowLabelForField('show_timestamp', fieldLabel('Show timestamps', 'show_timestamp'));
+    setRowLabelForField('log_to_file', fieldLabel('Save logs to file', 'log_to_file'));
     setRowLabelForField('ocr_captcha_enable', fieldLabel('OCR', 'ocr_captcha_enable'));
     setRowLabelForField('ocr_captcha_image_source', fieldLabel('OCR image source', 'ocr_captcha_image_source'));
     setRowLabelForField('ocr_captcha_force_submit', fieldLabel('Auto-submit', 'ocr_captcha_force_submit'));
@@ -1301,6 +1304,7 @@ function load_settins_to_form(settings)
         headless.checked = settings.advanced.headless;
         verbose.checked = settings.advanced.verbose;
         show_timestamp.checked = settings.advanced.show_timestamp;
+        log_to_file.checked = settings.advanced.log_to_file || false;
 
 
         ocr_captcha_enable.checked = settings.ocr_captcha.enable;
@@ -1637,6 +1641,7 @@ function save_changes_to_dict(silent_flag)
             settings.advanced.headless = headless.checked;
             settings.advanced.verbose = verbose.checked;
             settings.advanced.show_timestamp = show_timestamp.checked;
+            settings.advanced.log_to_file = log_to_file.checked;
 
 
             settings.ocr_captcha.enable = ocr_captcha_enable.checked;

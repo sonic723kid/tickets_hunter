@@ -825,6 +825,9 @@ async def main(args):
     cloudflare_fail_count = 0
     last_paused_state = False  # Track pause state changes
 
+    # Stage 1: initialize log file if enabled
+    util.DebugLogger.init_log_file(config_dict)
+
     ocr = None
     Captcha_Browser = None
     try:

@@ -766,6 +766,19 @@ const HELP_CONTENT = {
     link: 'https://github.com/bouob/tickets_hunter/blob/main/guide/settings-guide.md#顯示時間戳記show_timestamp'
   },
 
+  log_to_file: {
+    title: '儲存執行記錄',
+    short: '將執行過程輸出同時存檔到 logs/ 資料夾',
+    detail: `
+      <p>啟用後，程式執行時的除錯訊息會同時寫入檔案，存放在程式目錄下的 <code>logs/</code> 資料夾。</p>
+      <ul>
+        <li>檔案名稱格式：<code>tickets_hunter_20261223_173000.log</code></li>
+        <li>每次啟動產生一個新檔案，不會覆蓋舊的</li>
+        <li>需要同時開啟「輸出除錯訊息」才有內容可記錄</li>
+      </ul>
+      <p class="mb-0 text-muted small">方便搶票後回頭查看完整過程，或回報問題時附上記錄檔。</p>`
+  },
+
   reset_browser_interval: {
     title: '重新啟動瀏覽器間隔(秒)',
     short: '定時自動重啟瀏覽器（0 = 停用）',
