@@ -6,3 +6,4 @@
 # cmd.exe misparses LF batch files that contain UTF-8 text, and GitHub's
 # Download ZIP serves the stored bytes unless eol is pinned here.
 settings.bat text eol=crlf
+install.bat text eol=crlf
